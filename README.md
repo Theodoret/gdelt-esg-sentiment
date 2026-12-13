@@ -15,6 +15,7 @@ is a standalone module:
 | Geo attribute | `geo_attr.py` | Attribute media source & location to countries |
 | Aggregate | `aggregate.py` | Aggregate metrics by date x country x ESG category |
 | Visualize | `viz_map.py` | Interactive choropleth maps with time slider |
+| GIF export | `make_gif.py` | Render map frames to an animated looping GIF |
 
 ---
 
@@ -30,6 +31,8 @@ the notebook's parameters cell (cell 2 of `main.ipynb`):
 | `countries` | `["ALL"]` | Target ISO codes / names for source media; `["ALL"]` keeps everything |
 | `esg_categories` | `["Environmental", "Social", "Governance"]` | ESG pillars to track |
 | `aggregation_freq` | `"1W"` | Time window: `"1D"` / `"1W"` / `"1M"`. Weekly is the default: more articles per country bucket, so the sentiment signal is less noisy than daily |
+| `rolling_window_days` | `60` | Trailing window size (days) for the rolling aggregation (Strategy 2). Each evaluation step aggregates articles in `[t - window, t]` |
+| `rolling_step_freq` | `"1W"` | Evaluation step frequency for the rolling aggregation (e.g. `"1W"` = evaluate once per week) |
 | `MIN_ARTICLES` | `3` | Minimum articles per (date, country) bucket for the map to color it; smaller buckets are hidden as too noisy |
 
 ### Behavior notes
@@ -46,6 +49,60 @@ the notebook's parameters cell (cell 2 of `main.ipynb`):
   full world when no continent can be inferred.
 - **Composite bucket**: aggregation always includes a `Composite` category
   (all rows, ESG-tagged or not) alongside E/S/G.
+- **Rolling aggregation**: `aggregate_rolling` (Strategy 2) aggregates each
+  evaluation step over the trailing `rolling_window_days` window and saves to
+  `data/output/aggregated_sentiment_rolling.csv`, kept separate from the
+  discrete `aggregated_sentiment.csv` so the two can be compared directly.
+- **Rolling map slider**: `build_rolling_slider_figure` renders the rolling
+  data as a choropleth with a date slider. Each frame's title shows the full
+  evaluation window span (e.g. `Window: 2025-01-01 to 2025-03-01 (Past 60
+  Days)`), and the hover tooltip is two-tier: rolling aggregate metrics
+  (tone_mean, window volume N) plus the window span. Saved to
+  `data/output/map_composite_slider_rolling.html`.
+- **Dual-layer line plots**: `build_dual_layer_line_figure` renders a solid
+  bold rolling-window trend curve per country with a semi-transparent discrete
+  scatter "ghost" layer and an optional coverage ribbon (mean ± 1 SE). A
+  dropdown toggles between rolling, discrete, and both. Saved to
+  `data/output/line_dual_layer.html`.
+
+---
+
+## GIF Export
+
+`make_gif.py` renders every frame of a map figure to a PNG and assembles them
+into an animated, looping GIF. It supports both the rolling-window map slider
+and the discrete date-slider map:
+
+```bash
+cd main
+
+# Rolling-window map slider (Strategy 2)
+BROWSER_PATH=/path/to/chrome .venv/bin/python make_gif.py \
+    --data data/output/aggregated_sentiment_rolling.csv \
+    --builder rolling --category Composite --out map_composite_slider_rolling
+
+# Discrete date-slider map (old map)
+BROWSER_PATH=/path/to/chrome .venv/bin/python make_gif.py \
+    --data data/output/aggregated_sentiment.csv \
+    --builder discrete --category Composite --out map_composite_slider
+```
+
+Options: `--width`/`--height` (pixels, default 1200×700), `--duration`
+(ms/frame, default 400). Output is written to `data/output/<name>.gif`.
+
+### Dependencies
+
+GIF export needs a Chrome/Chromium binary for static rendering (kaleido) plus
+the image libraries. Install once in the venv:
+
+```bash
+cd main
+.venv/bin/python -m pip install kaleido pillow imageio playwright
+.venv/bin/python -m playwright install chromium
+```
+
+If Chrome is not on `PATH`, point kaleido at a binary via the `BROWSER_PATH`
+environment variable (as in the examples above).
 
 ---
 
@@ -135,7 +192,7 @@ main/
 ├── data/
 │   ├── raw/        # downloaded GDELT .gkg.csv batches
 │   ├── processed/  # cleaned intermediate data
-│   └── output/     # aggregated metrics + interactive map HTML
+│   └── output/     # aggregated metrics + interactive map HTML + GIFs
 ├── *.py            # pipeline modules
 ├── main.ipynb      # orchestrator notebook
 ├── requirements.txt

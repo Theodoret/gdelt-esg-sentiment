@@ -10,6 +10,12 @@ numpy==2.5.5
 plotly==7.1.0
 requests==2.34.2
 
+# --- GIF export (make_gif.py) ---
+kaleido==1.5.2
+pillow==13.0.0
+imageio==2.38.2
+playwright==1.66.0
+
 # --- Jupyter / notebook execution ---
 jupyter==1.1.1
 notebook==7.6.5

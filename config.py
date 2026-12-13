@@ -48,6 +48,16 @@ esg_categories: list[str] = ["Environmental", "Social", "Governance"]
 # rather than strobe-like single-article flicker.
 aggregation_freq: str = "1W"
 
+# Trailing rolling-window aggregation (plan.txt Section 4.4, Strategy 2).
+# For each evaluation step t, aggregates all articles within the trailing
+# window [t - rolling_window_days, t]. This bridges sparse coverage gaps so
+# countries stay continuously colored and line plots are smooth.
+rolling_window_days: int = 60
+
+# Evaluation step frequency for the rolling aggregation (e.g. "1W" = evaluate
+# once per week). Each step is the window's right edge.
+rolling_step_freq: str = "1W"
+
 # ---------------------------------------------------------------------------
 # Map visualization parameters
 # ---------------------------------------------------------------------------

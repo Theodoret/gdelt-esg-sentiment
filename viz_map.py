@@ -380,6 +380,300 @@ def build_time_series_figure(
     return fig
 
 
+def build_rolling_slider_figure(
+    df: pd.DataFrame,
+    category: str = "Composite",
+    window_days: int | None = None,
+    color_col: str = "tone_mean",
+) -> go.Figure:
+    """Build a rolling-window choropleth with a date slider and window-span indicator.
+
+    Each frame corresponds to one evaluation step (the right edge of the
+    trailing window). The title dynamically shows the full evaluation window
+    span (e.g. ``Window: 2025-01-01 to 2025-03-01 (Past 60 Days)``) so users
+    understand the map represents trailing memory rather than an isolated
+    single-day snapshot (plan.txt Section 5.1).
+
+    The hover tooltip is two-tier: it shows the rolling aggregate metrics
+    (tone_mean, 60-day volume N) alongside the window span, so the reader sees
+    both the smoothed value and the window it was computed over.
+
+    Args:
+        df: Rolling aggregated table (output of aggregate.aggregate_rolling).
+        category: ESG category to display ("Environmental", "Social",
+            "Governance", "Composite").
+        window_days: Trailing window size in days (used in the title/tooltip).
+            Defaults to ``config.rolling_window_days``.
+        color_col: Column to color by (default "tone_mean").
+
+    Returns:
+        A Plotly Figure with a date slider, per-frame window-span title, and
+        two-tier hover tooltips.
+    """
+    if window_days is None:
+        window_days = config.rolling_window_days
+
+    data = _prepare(df)
+    data = data[data["esg_category"] == category]
+    data = data.sort_values("date")
+
+    dates = sorted(data["date"].unique())
+    if not dates:
+        fig = go.Figure()
+        fig.update_layout(title="No data for the selected filters")
+        return fig
+
+    def _span_label(t: pd.Timestamp) -> str:
+        lo = t - pd.Timedelta(days=window_days)
+        return f"Window: {lo.date()} to {t.date()} (Past {window_days} Days)"
+
+    def _trace(sub: pd.DataFrame, span: str) -> go.Choropleth:
+        return go.Choropleth(
+            locations=sub["country"],
+            locationmode="country names",
+            z=sub[color_col],
+            customdata=sub[["tone_median", "n_with_tone", "n_articles"]].to_numpy(),
+            hovertemplate=(
+                "<b>%{location}</b><br>"
+                f"{span}<br>"
+                "Mean tone: %{z:.2f}<br>"
+                "Median: %{customdata[0]:.2f}<br>"
+                "N with tone (window): %{customdata[1]}<br>"
+                "N articles (window): %{customdata[2]}<extra></extra>"
+            ),
+            coloraxis="coloraxis",
+            name=category,
+        )
+
+    first_date = dates[0]
+    traces = [_trace(data[data["date"] == first_date], _span_label(first_date))]
+
+    frames = []
+    for d in dates[1:]:
+        frames.append(
+            go.Frame(
+                data=[_trace(data[data["date"] == d], _span_label(d))],
+                name=str(d),
+                layout=dict(title=f"{category} sentiment by country — {_span_label(d)}"),
+            )
+        )
+
+    slider_steps = [
+        dict(
+            method="animate",
+            label=str(d),
+            args=[
+                [str(d)],
+                dict(mode="immediate", frame=dict(duration=500, redraw=True), transition=dict(duration=300)),
+            ],
+        )
+        for d in dates
+    ]
+
+    fig = go.Figure(data=traces, frames=frames)
+    fig.update_layout(
+        title=f"{category} sentiment by country — {_span_label(first_date)}",
+        sliders=[
+            dict(
+                active=0,
+                steps=slider_steps,
+                x=0.1,
+                len=0.9,
+                pad=dict(t=40),
+                currentvalue=dict(prefix="Window end: ", visible=True),
+            )
+        ],
+        coloraxis=dict(
+            colorscale=_COLOR_SCALE,
+            cmin=-5,
+            cmax=5,
+            colorbar=dict(title="Mean tone"),
+        ),
+        geo=_base_geo(data["country"]),
+    )
+    return fig
+
+
+def build_dual_layer_line_figure(
+    rolling_df: pd.DataFrame,
+    discrete_df: pd.DataFrame,
+    countries: list[str] | None = None,
+    category: str = "Composite",
+    window_days: int | None = None,
+    color_col: str = "tone_mean",
+    show_ribbon: bool = True,
+) -> go.Figure:
+    """Build a dual-layer time-series line plot (plan.txt Section 5.2).
+
+    For each country, renders two layers:
+    - **Primary continuous trend curve**: a solid, bold line driven by the
+      trailing rolling-window data (``rolling_df``), giving smooth, gap-free
+      trajectories.
+    - **Secondary scatter / ghost layer**: semi-transparent points from the
+      discrete period snapshots (``discrete_df``), visually explaining why the
+      smoothed trend curve moves.
+    - **Uncertainty / coverage ribbon (optional)**: a shaded band around the
+      rolling curve reflecting coverage density (standard error of the mean,
+      ``tone_std / sqrt(n_with_tone)``).
+
+    An interactive dropdown toggles between the smoothed rolling view, the raw
+    discrete view, and both.
+
+    Args:
+        rolling_df: Rolling aggregated table (aggregate.aggregate_rolling).
+        discrete_df: Discrete aggregated table (aggregate.aggregate).
+        countries: Optional list of country names to plot. Defaults to the
+            countries present in the rolling data.
+        category: ESG category to display.
+        window_days: Trailing window size in days (used in the title).
+            Defaults to ``config.rolling_window_days``.
+        color_col: Column to plot (default "tone_mean").
+        show_ribbon: Whether to draw the coverage ribbon.
+
+    Returns:
+        A Plotly Figure with solid rolling curves, ghost discrete scatter, an
+        optional coverage ribbon, and a rolling/discrete/both toggle.
+    """
+    if window_days is None:
+        window_days = config.rolling_window_days
+
+    roll = rolling_df[rolling_df["esg_category"] == category].copy()
+    disc = discrete_df[discrete_df["esg_category"] == category].copy()
+    roll["date"] = pd.to_datetime(roll["date"])
+    disc["date"] = pd.to_datetime(disc["date"])
+
+    if countries is None:
+        countries = sorted(roll["country"].unique())
+    countries = [c for c in countries if c != config.UNKNOWN_SOURCE]
+
+    if not countries:
+        fig = go.Figure()
+        fig.update_layout(title="No data for the selected filters")
+        return fig
+
+    traces: list[go.Scatter] = []
+    for c in countries:
+        r = roll[roll["country"] == c].sort_values("date")
+        d = disc[disc["country"] == c].sort_values("date")
+
+        # Coverage ribbon: mean +/- 1 standard error (only where tone exists).
+        if show_ribbon and r["n_with_tone"].notna().any():
+            se = r["tone_std"] / r["n_with_tone"].clip(lower=1).pow(0.5)
+            upper = r[color_col] + se
+            lower = r[color_col] - se
+            traces.append(
+                go.Scatter(
+                    x=pd.concat([r["date"], r["date"][::-1]]),
+                    y=pd.concat([upper, lower[::-1]]),
+                    fill="toself",
+                    fillcolor="rgba(128,128,128,0.15)",
+                    line=dict(width=0),
+                    hoverinfo="skip",
+                    showlegend=False,
+                    name=f"{c} ribbon",
+                )
+            )
+
+        # Primary: solid bold rolling curve.
+        traces.append(
+            go.Scatter(
+                x=r["date"],
+                y=r[color_col],
+                mode="lines",
+                line=dict(width=3),
+                name=c,
+                legendgroup=c,
+                hovertemplate=(
+                    f"<b>{c}</b> (rolling)<br>"
+                    "Date: %{x|%Y-%m-%d}<br>"
+                    f"Mean tone: %{{y:.2f}}<br>"
+                    "N (window): %{customdata}<extra></extra>"
+                ),
+                customdata=r["n_articles"],
+            )
+        )
+
+        # Secondary: ghost discrete scatter.
+        traces.append(
+            go.Scatter(
+                x=d["date"],
+                y=d[color_col],
+                mode="markers",
+                marker=dict(size=6, opacity=0.35, symbol="circle"),
+                line=dict(width=0),
+                name=f"{c} (discrete)",
+                legendgroup=c,
+                showlegend=False,
+                hovertemplate=(
+                    f"<b>{c}</b> (discrete)<br>"
+                    "Date: %{x|%Y-%m-%d}<br>"
+                    f"Mean tone: %{{y:.2f}}<br>"
+                    "N: %{customdata}<extra></extra>"
+                ),
+                customdata=d["n_articles"],
+            )
+        )
+
+    n_countries = len(countries)
+    # Trace indices: per country, [ribbon?, rolling, discrete].
+    has_ribbon = show_ribbon
+    stride = 3 if has_ribbon else 2
+    rolling_idx = [i * stride + (1 if has_ribbon else 0) for i in range(n_countries)]
+    discrete_idx = [i * stride + (2 if has_ribbon else 1) for i in range(n_countries)]
+    ribbon_idx = [i * stride for i in range(n_countries)] if has_ribbon else []
+
+    def _vis(show_rolling: bool, show_discrete: bool) -> list[bool]:
+        vis = [False] * len(traces)
+        for i in ribbon_idx:
+            vis[i] = show_rolling  # ribbon follows the rolling curve
+        for i in rolling_idx:
+            vis[i] = show_rolling
+        for i in discrete_idx:
+            vis[i] = show_discrete
+        return vis
+
+    buttons = [
+        dict(
+            label="Rolling + Discrete",
+            method="update",
+            args=[{"visible": _vis(True, True)}],
+        ),
+        dict(
+            label="Rolling (smoothed)",
+            method="update",
+            args=[{"visible": _vis(True, False)}],
+        ),
+        dict(
+            label="Discrete (raw)",
+            method="update",
+            args=[{"visible": _vis(False, True)}],
+        ),
+    ]
+
+    fig = go.Figure(data=traces)
+    fig.update_layout(
+        title=(
+            f"{category} sentiment over time — rolling window "
+            f"(past {window_days} days) vs discrete"
+        ),
+        xaxis_title="Date",
+        yaxis_title="Mean tone",
+        hovermode="x unified",
+        updatemenus=[
+            dict(
+                type="dropdown",
+                direction="down",
+                showactive=True,
+                x=0.02,
+                y=1.12,
+                buttons=buttons,
+            )
+        ],
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return fig
+
+
 def save_figure(fig: go.Figure, name: str) -> str:
     """Save a figure as a self-contained HTML file in ``config.output_data_dir``."""
     path = config.output_data_dir / f"{name}.html"
