@@ -18,6 +18,37 @@ is a standalone module:
 
 ---
 
+## Pipeline Configuration
+
+All parameters are centralized in `config.py` and can be overridden per run in
+the notebook's parameters cell (cell 2 of `main.ipynb`):
+
+| Parameter | Default | Notes |
+| :--- | :--- | :--- |
+| `date_range` | `(None, None)` | Inclusive bounds in GDELT timestamp (`YYYYMMDDHHMMSS`) or ISO format; `None` disables a bound |
+| `continents` | `["ALL"]` | Target continents, e.g. `["Europe"]`; `["ALL"]` keeps everything |
+| `countries` | `["ALL"]` | Target ISO codes / names for source media; `["ALL"]` keeps everything |
+| `esg_categories` | `["Environmental", "Social", "Governance"]` | ESG pillars to track |
+| `aggregation_freq` | `"1W"` | Time window: `"1D"` / `"1W"` / `"1M"`. Weekly is the default: more articles per country bucket, so the sentiment signal is less noisy than daily |
+| `MIN_ARTICLES` | `3` | Minimum articles per (date, country) bucket for the map to color it; smaller buckets are hidden as too noisy |
+
+### Behavior notes
+
+- **Missing GDELT days**: `fetch_raw.py` returns the list of days in the
+  requested range with no raw file (`missing_days`), and `download_raw.py`
+  warns and skips batches that 404 instead of aborting.
+- **Min-articles mask**: `aggregate.py` keeps all buckets in the CSV, but
+  `viz_map.py` hides buckets with fewer than `MIN_ARTICLES` articles
+  (`n_articles < MIN_ARTICLES`), so a lone article's tone doesn't read as a
+  signal on the map. Set `min_articles=0` to disable.
+- **Continent clipping**: the choropleth auto-zooms to the continents implied
+  by the filtered countries (via `COUNTRY_TO_CONTINENT`), falling back to the
+  full world when no continent can be inferred.
+- **Composite bucket**: aggregation always includes a `Composite` category
+  (all rows, ESG-tagged or not) alongside E/S/G.
+
+---
+
 ## Virtual Environment Setup
 
 The project uses a Python 3.13 virtual environment at `main/.venv`. Two files
@@ -110,3 +141,13 @@ main/
 ├── requirements.txt
 └── setup_venv.sh
 ```
+
+---
+
+## AI Disclaimer
+
+This project was developed with AI assistance through the Mistral Vibe
+terminal interface:
+
+- **DeepSeek V4 Flash 0731** — coding the main program
+- **Gemini 3.7 Flash** — planning the code framework
